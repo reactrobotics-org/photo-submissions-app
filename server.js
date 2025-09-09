@@ -57,11 +57,11 @@ if (process.env.NODE_ENV === 'production') {
 }
 
 app.use(session({
-    secret: process.env.SESSION_SECRET || 'your-secret-key-change-this-in-production',
+    secret: process.env.SESSION_SECRET || 'fallback-secret-key-12345',
     resave: false,
     saveUninitialized: false,
     cookie: { 
-        secure: process.env.NODE_ENV === 'production', // Use secure cookies in production
+        secure: false, // Temporarily disable secure cookies for debugging
         httpOnly: true,
         maxAge: 24 * 60 * 60 * 1000 // 24 hours
     }
@@ -163,19 +163,28 @@ app.post('/api/signup', async (req, res) => {
 
 app.post('/api/login', (req, res) => {
     const { username, password } = req.body;
+    console.log('Login attempt:', username);
     
     db.get('SELECT * FROM users WHERE username = ?', [username], async (err, user) => {
-        if (err || !user) {
+        if (err) {
+            console.log('Login database error:', err);
+            return res.status(400).json({ error: 'Database error' });
+        }
+        
+        if (!user) {
+            console.log('User not found:', username);
             return res.status(400).json({ error: 'Invalid credentials' });
         }
         
         const isValidPassword = await bcrypt.compare(password, user.password);
         
         if (!isValidPassword) {
+            console.log('Invalid password for:', username);
             return res.status(400).json({ error: 'Invalid credentials' });
         }
         
         req.session.userId = user.id;
+        console.log('Login successful, session set:', req.session.userId);
         res.json({ success: true });
     });
 });
@@ -209,6 +218,8 @@ app.post('/api/submit', requireAuth, upload.single('photo'), (req, res) => {
 });
 
 app.get('/api/my-submissions', requireAuth, (req, res) => {
+    console.log('Fetching submissions for user:', req.session.userId);
+    
     db.all('SELECT * FROM submissions WHERE user_id = ? ORDER BY created_at DESC', 
            [req.session.userId], 
            (err, rows) => {
@@ -216,6 +227,7 @@ app.get('/api/my-submissions', requireAuth, (req, res) => {
                    console.error('My submissions error:', err);
                    return res.status(500).json({ error: 'Failed to fetch submissions' });
                }
+               console.log('Found submissions:', rows.length);
                res.json(rows);
            });
 });
