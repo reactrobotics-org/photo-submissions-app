@@ -2,7 +2,7 @@ const express = require('express');
 const session = require('express-session');
 const bcrypt = require('bcryptjs');
 const multer = require('multer');
-const sqlite3 = require('sqlite3').verbose();
+const { Pool } = require('pg');
 const path = require('path');
 const bodyParser = require('body-parser');
 const fs = require('fs');
@@ -16,28 +16,43 @@ if (!fs.existsSync(uploadsDir)) {
     fs.mkdirSync(uploadsDir, { recursive: true });
 }
 
-// Database setup
-const db = new sqlite3.Database('app.db');
+// PostgreSQL connection
+const pool = new Pool({
+    connectionString: process.env.DATABASE_URL,
+    ssl: process.env.NODE_ENV === 'production' ? { rejectUnauthorized: false } : false
+});
 
 // Create tables
-db.serialize(() => {
-    db.run(`CREATE TABLE IF NOT EXISTS users (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        username TEXT UNIQUE,
-        email TEXT UNIQUE,
-        password TEXT,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    )`);
+async function createTables() {
+    try {
+        await pool.query(`
+            CREATE TABLE IF NOT EXISTS users (
+                id SERIAL PRIMARY KEY,
+                username VARCHAR(255) UNIQUE NOT NULL,
+                email VARCHAR(255) UNIQUE NOT NULL,
+                password VARCHAR(255) NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        `);
 
-    db.run(`CREATE TABLE IF NOT EXISTS submissions (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id INTEGER,
-        photo_path TEXT,
-        description TEXT,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY (user_id) REFERENCES users (id)
-    )`);
-});
+        await pool.query(`
+            CREATE TABLE IF NOT EXISTS submissions (
+                id SERIAL PRIMARY KEY,
+                user_id INTEGER REFERENCES users(id),
+                photo_path VARCHAR(255) NOT NULL,
+                description TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        `);
+
+        console.log('Database tables created successfully');
+    } catch (error) {
+        console.error('Error creating tables:', error);
+    }
+}
+
+// Initialize database
+createTables();
 
 // Middleware
 app.use(bodyParser.urlencoded({ extended: true }));
@@ -112,28 +127,32 @@ app.post('/api/signup', async (req, res) => {
     try {
         const hashedPassword = await bcrypt.hash(password, 10);
         
-        db.run('INSERT INTO users (username, email, password) VALUES (?, ?, ?)', 
-               [username, email, hashedPassword], 
-               function(err) {
-                   if (err) {
-                       return res.status(400).json({ error: 'Username or email already exists' });
-                   }
-                   req.session.userId = this.lastID;
-                   res.json({ success: true });
-               });
+        const result = await pool.query(
+            'INSERT INTO users (username, email, password) VALUES ($1, $2, $3) RETURNING id',
+            [username, email, hashedPassword]
+        );
+        
+        req.session.userId = result.rows[0].id;
+        res.json({ success: true });
     } catch (error) {
+        if (error.code === '23505') { // Unique violation
+            return res.status(400).json({ error: 'Username or email already exists' });
+        }
         res.status(500).json({ error: 'Server error' });
     }
 });
 
-app.post('/api/login', (req, res) => {
+app.post('/api/login', async (req, res) => {
     const { username, password } = req.body;
     
-    db.get('SELECT * FROM users WHERE username = ?', [username], async (err, user) => {
-        if (err || !user) {
+    try {
+        const result = await pool.query('SELECT * FROM users WHERE username = $1', [username]);
+        
+        if (result.rows.length === 0) {
             return res.status(400).json({ error: 'Invalid credentials' });
         }
         
+        const user = result.rows[0];
         const isValidPassword = await bcrypt.compare(password, user.password);
         
         if (!isValidPassword) {
@@ -142,7 +161,9 @@ app.post('/api/login', (req, res) => {
         
         req.session.userId = user.id;
         res.json({ success: true });
-    });
+    } catch (error) {
+        res.status(500).json({ error: 'Server error' });
+    }
 });
 
 app.post('/api/logout', (req, res) => {
@@ -151,7 +172,7 @@ app.post('/api/logout', (req, res) => {
     });
 });
 
-app.post('/api/submit', requireAuth, upload.single('photo'), (req, res) => {
+app.post('/api/submit', requireAuth, upload.single('photo'), async (req, res) => {
     const { description } = req.body;
     const photoPath = req.file ? req.file.filename : null;
     
@@ -159,42 +180,47 @@ app.post('/api/submit', requireAuth, upload.single('photo'), (req, res) => {
         return res.status(400).json({ error: 'Photo and description are required' });
     }
 
-    db.run('INSERT INTO submissions (user_id, photo_path, description) VALUES (?, ?, ?)', 
-           [req.session.userId, photoPath, description], 
-           function(err) {
-               if (err) {
-                   return res.status(500).json({ error: 'Failed to save submission' });
-               }
-               res.json({ success: true });
-           });
+    try {
+        await pool.query(
+            'INSERT INTO submissions (user_id, photo_path, description) VALUES ($1, $2, $3)',
+            [req.session.userId, photoPath, description]
+        );
+        
+        res.json({ success: true });
+    } catch (error) {
+        res.status(500).json({ error: 'Failed to save submission' });
+    }
 });
 
-app.get('/api/my-submissions', requireAuth, (req, res) => {
-    db.all('SELECT * FROM submissions WHERE user_id = ? ORDER BY created_at DESC', 
-           [req.session.userId], 
-           (err, rows) => {
-               if (err) {
-                   return res.status(500).json({ error: 'Failed to fetch submissions' });
-               }
-               res.json(rows);
-           });
+app.get('/api/my-submissions', requireAuth, async (req, res) => {
+    try {
+        const result = await pool.query(
+            'SELECT * FROM submissions WHERE user_id = $1 ORDER BY created_at DESC',
+            [req.session.userId]
+        );
+        
+        res.json(result.rows);
+    } catch (error) {
+        res.status(500).json({ error: 'Failed to fetch submissions' });
+    }
 });
 
-app.get('/api/scoreboard', requireAuth, (req, res) => {
-    db.all(`
-        SELECT u.username, u.email, 
-               COALESCE(COUNT(s.id), 0) as submission_count,
-               MAX(s.created_at) as last_submission
-        FROM users u
-        LEFT JOIN submissions s ON u.id = s.user_id
-        GROUP BY u.id, u.username, u.email
-        ORDER BY submission_count DESC, u.username ASC
-    `, (err, rows) => {
-        if (err) {
-            return res.status(500).json({ error: 'Failed to fetch scoreboard' });
-        }
-        res.json(rows);
-    });
+app.get('/api/scoreboard', requireAuth, async (req, res) => {
+    try {
+        const result = await pool.query(`
+            SELECT u.username, u.email, 
+                   COALESCE(COUNT(s.id), 0) as submission_count,
+                   MAX(s.created_at) as last_submission
+            FROM users u
+            LEFT JOIN submissions s ON u.id = s.user_id
+            GROUP BY u.id, u.username, u.email
+            ORDER BY submission_count DESC, u.username ASC
+        `);
+        
+        res.json(result.rows);
+    } catch (error) {
+        res.status(500).json({ error: 'Failed to fetch scoreboard' });
+    }
 });
 
 app.listen(PORT, () => {
