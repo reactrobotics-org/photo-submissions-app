@@ -98,9 +98,15 @@ const upload = multer({
 
 // Authentication middleware
 function requireAuth(req, res, next) {
+    console.log('Auth check - Session ID:', req.sessionID);
+    console.log('Auth check - User ID:', req.session.userId);
+    console.log('Auth check - Full session:', req.session);
+    
     if (req.session.userId) {
+        console.log('User authenticated, proceeding');
         next();
     } else {
+        console.log('User not authenticated, redirecting to login');
         res.redirect('/login');
     }
 }
