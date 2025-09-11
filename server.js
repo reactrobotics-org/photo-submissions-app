@@ -16,7 +16,7 @@ if (!fs.existsSync(uploadsDir)) {
     fs.mkdirSync(uploadsDir, { recursive: true });
 }
 
-// Simple database setup
+// Database setup
 const db = new sqlite3.Database('app.db');
 
 // Create tables
@@ -39,15 +39,15 @@ db.serialize(() => {
     )`);
 });
 
-// Basic middleware
+// Middleware
 app.use(bodyParser.urlencoded({ extended: true }));
 app.use(bodyParser.json());
 app.use(express.static('public'));
 app.use('/uploads', express.static('uploads'));
 
-// Simple session setup
+// Session setup
 app.use(session({
-    secret: 'simple-secret-key-12345',
+    secret: process.env.SESSION_SECRET || 'simple-secret-key-12345',
     resave: false,
     saveUninitialized: false,
     cookie: { 
@@ -71,7 +71,7 @@ const upload = multer({
     limits: { fileSize: 5 * 1024 * 1024 }
 });
 
-// Simple auth check
+// Auth middleware
 function requireAuth(req, res, next) {
     if (req.session.userId) {
         next();
