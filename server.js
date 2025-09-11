@@ -10,20 +10,14 @@ const fs = require('fs');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-// Create uploads directory if it doesn't exist
+// Create uploads directory
 const uploadsDir = path.join(__dirname, 'uploads');
 if (!fs.existsSync(uploadsDir)) {
     fs.mkdirSync(uploadsDir, { recursive: true });
 }
 
-// Database setup - use persistent storage in production
-const dbPath = process.env.NODE_ENV === 'production' ? '/app/data/app.db' : 'app.db';
-const dataDir = path.dirname(dbPath);
-if (!fs.existsSync(dataDir)) {
-    fs.mkdirSync(dataDir, { recursive: true });
-}
-
-const db = new sqlite3.Database(dbPath);
+// Simple database setup
+const db = new sqlite3.Database('app.db');
 
 // Create tables
 db.serialize(() => {
@@ -45,29 +39,23 @@ db.serialize(() => {
     )`);
 });
 
-// Middleware
+// Basic middleware
 app.use(bodyParser.urlencoded({ extended: true }));
 app.use(bodyParser.json());
 app.use(express.static('public'));
 app.use('/uploads', express.static('uploads'));
 
-// Trust proxy for secure cookies in production
-if (process.env.NODE_ENV === 'production') {
-    app.set('trust proxy', 1);
-}
-
+// Simple session setup
 app.use(session({
-    secret: process.env.SESSION_SECRET || 'fallback-secret-key-12345',
+    secret: 'simple-secret-key-12345',
     resave: false,
     saveUninitialized: false,
     cookie: { 
-        secure: false, // Temporarily disable secure cookies for debugging
-        httpOnly: true,
         maxAge: 24 * 60 * 60 * 1000 // 24 hours
     }
 }));
 
-// Configure multer for photo uploads
+// File upload setup
 const storage = multer.diskStorage({
     destination: function (req, file, cb) {
         cb(null, 'uploads/');
@@ -80,33 +68,14 @@ const storage = multer.diskStorage({
 
 const upload = multer({ 
     storage: storage,
-    limits: {
-        fileSize: 5 * 1024 * 1024
-    },
-    fileFilter: function (req, file, cb) {
-        const filetypes = /jpeg|jpg|png|gif/;
-        const mimetype = filetypes.test(file.mimetype);
-        const extname = filetypes.test(path.extname(file.originalname).toLowerCase());
-        
-        if (mimetype && extname) {
-            return cb(null, true);
-        } else {
-            cb(new Error('Only image files are allowed!'));
-        }
-    }
+    limits: { fileSize: 5 * 1024 * 1024 }
 });
 
-// Authentication middleware
+// Simple auth check
 function requireAuth(req, res, next) {
-    console.log('Auth check - Session ID:', req.sessionID);
-    console.log('Auth check - User ID:', req.session.userId);
-    console.log('Auth check - Full session:', req.session);
-    
     if (req.session.userId) {
-        console.log('User authenticated, proceeding');
         next();
     } else {
-        console.log('User not authenticated, redirecting to login');
         res.redirect('/login');
     }
 }
@@ -132,17 +101,8 @@ app.get('/my-submissions', requireAuth, (req, res) => {
     res.sendFile(path.join(__dirname, 'public', 'submissions.html'));
 });
 
-app.get('/all-submissions', requireAuth, (req, res) => {
-    res.sendFile(path.join(__dirname, 'public', 'all-submissions.html'));
-});
-
 app.get('/scoreboard', requireAuth, (req, res) => {
     res.sendFile(path.join(__dirname, 'public', 'scoreboard.html'));
-});
-
-// Health check endpoint for DigitalOcean
-app.get('/health', (req, res) => {
-    res.status(200).json({ status: 'healthy', timestamp: new Date().toISOString() });
 });
 
 // API Routes
@@ -162,44 +122,31 @@ app.post('/api/signup', async (req, res) => {
                    res.json({ success: true });
                });
     } catch (error) {
-        console.error('Signup error:', error);
         res.status(500).json({ error: 'Server error' });
     }
 });
 
 app.post('/api/login', (req, res) => {
     const { username, password } = req.body;
-    console.log('Login attempt:', username);
     
     db.get('SELECT * FROM users WHERE username = ?', [username], async (err, user) => {
-        if (err) {
-            console.log('Login database error:', err);
-            return res.status(400).json({ error: 'Database error' });
-        }
-        
-        if (!user) {
-            console.log('User not found:', username);
+        if (err || !user) {
             return res.status(400).json({ error: 'Invalid credentials' });
         }
         
         const isValidPassword = await bcrypt.compare(password, user.password);
         
         if (!isValidPassword) {
-            console.log('Invalid password for:', username);
             return res.status(400).json({ error: 'Invalid credentials' });
         }
         
         req.session.userId = user.id;
-        console.log('Login successful, session set:', req.session.userId);
         res.json({ success: true });
     });
 });
 
 app.post('/api/logout', (req, res) => {
     req.session.destroy((err) => {
-        if (err) {
-            return res.status(500).json({ error: 'Could not log out' });
-        }
         res.json({ success: true });
     });
 });
@@ -216,7 +163,6 @@ app.post('/api/submit', requireAuth, upload.single('photo'), (req, res) => {
            [req.session.userId, photoPath, description], 
            function(err) {
                if (err) {
-                   console.error('Submit error:', err);
                    return res.status(500).json({ error: 'Failed to save submission' });
                }
                res.json({ success: true });
@@ -224,33 +170,14 @@ app.post('/api/submit', requireAuth, upload.single('photo'), (req, res) => {
 });
 
 app.get('/api/my-submissions', requireAuth, (req, res) => {
-    console.log('Fetching submissions for user:', req.session.userId);
-    
     db.all('SELECT * FROM submissions WHERE user_id = ? ORDER BY created_at DESC', 
            [req.session.userId], 
            (err, rows) => {
                if (err) {
-                   console.error('My submissions error:', err);
                    return res.status(500).json({ error: 'Failed to fetch submissions' });
                }
-               console.log('Found submissions:', rows.length);
                res.json(rows);
            });
-});
-
-app.get('/api/all-submissions', requireAuth, (req, res) => {
-    db.all(`
-        SELECT s.*, u.username, u.email
-        FROM submissions s
-        JOIN users u ON s.user_id = u.id
-        ORDER BY s.created_at DESC
-    `, (err, rows) => {
-        if (err) {
-            console.error('All submissions error:', err);
-            return res.status(500).json({ error: 'Failed to fetch submissions' });
-        }
-        res.json(rows);
-    });
 });
 
 app.get('/api/scoreboard', requireAuth, (req, res) => {
@@ -264,25 +191,12 @@ app.get('/api/scoreboard', requireAuth, (req, res) => {
         ORDER BY submission_count DESC, u.username ASC
     `, (err, rows) => {
         if (err) {
-            console.error('Scoreboard error:', err);
             return res.status(500).json({ error: 'Failed to fetch scoreboard' });
         }
         res.json(rows);
     });
 });
 
-// Error handling middleware
-app.use((error, req, res, next) => {
-    console.error('Unhandled error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-});
-
-// 404 handler
-app.use((req, res) => {
-    res.status(404).send('Page not found');
-});
-
 app.listen(PORT, () => {
     console.log(`Server running on port ${PORT}`);
-    console.log(`Environment: ${process.env.NODE_ENV || 'development'}`);
 });
