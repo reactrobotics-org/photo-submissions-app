@@ -1,0 +1,9 @@
+{
+  "build": {
+    "builder": "nixpacks",
+    "buildCommand": "npm install --no-package-lock"
+  },
+  "deploy": {
+    "startCommand": "npm start"
+  }
+}
